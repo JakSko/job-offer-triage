@@ -6,8 +6,9 @@ import pLimit from 'p-limit';
 import type { Rekord } from './classify.js';
 import { sprawdzFirme } from './companies.js';
 import { zbudujOpis } from './description.js';
-import { ODSTEP_JINA_MS } from './fetch.js';
+import { ODSTEP_JINA_MS } from './pracuj_pobranie.js';
 import { zbudujZapytanie } from './openai.js';
+import type { ReasoningEffort } from './openai.js';
 import { sparsujOdpowiedz } from './rules.js';
 
 const ROWNOLEGLE_OCENY = 2;
@@ -17,16 +18,17 @@ export interface ZaleznosciOceny {
   wywolajModel: (zadanie: unknown) => Promise<any>;
   czekaj?: (ms: number) => Promise<void>;
   teraz?: () => number;
-  /** Budowa opisu z pobranej treści; domyślnie zbudujOpis (Pracuj.pl). LinkedIn: zbudujOpisLinkedin. */
+  /** Budowa opisu z pobranej treści; domyślnie zbudujOpis (Pracuj.pl). */
   zbudujOpis?: (oferta: Rekord, surowy: string | null) => Rekord;
   /** Odstęp między pobraniami; domyślnie ODSTEP_JINA_MS. */
   odstepMs?: number;
-  /** Powód zatrzymania pobierania (np. hamulec LinkedIn) albo null; reszta ofert trafia do nieZdazyly. */
+  /** Powód zatrzymania pobierania (np. limit albo blokada czytnika) albo null; reszta ofert trafia do nieZdazyly. */
   czyPrzerwac?: () => string | null;
 }
 
 export interface OpcjeOceny {
   model: string;
+  reasoningEffort?: ReasoningEffort;
   /** Pełny prompt systemowy (zlozPrompt) i wartość kolumny wersja_promptu dla ocen z tego przebiegu. */
   instrukcja: string;
   wersja: string;
@@ -73,7 +75,7 @@ export async function ocenOferty(
     }
 
     zadania.push(kolejka(async () => {
-      const zapytanie = zbudujZapytanie(sprawdzFirme(opis, firmy), opcje.model, opcje.instrukcja);
+      const zapytanie = zbudujZapytanie(sprawdzFirme(opis, firmy), opcje.model, opcje.instrukcja, opcje.reasoningEffort);
       let wynik: Rekord;
       try {
         wynik = sparsujOdpowiedz(zapytanie, await z.wywolajModel(zapytanie.openai_request), opcje.wersja);

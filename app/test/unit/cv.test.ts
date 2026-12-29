@@ -76,6 +76,15 @@ describe('konwersja .docx -> Markdown', () => {
     expect(() => konwertujDocx(zipSync({ 'inny.txt': strToU8('x') }))).toThrow(/nie jest plik .docx/);
   });
 
+  it('link jako pole Worda: zostaje widoczny tekst, bez kodu pola', () => {
+    const pole = '<w:p><w:r><w:t xml:space="preserve">Public version: </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+      + '<w:r><w:instrText xml:space="preserve"> HYPERLINK "https://github.com/x/repo" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+      + '<w:r><w:t>github.com/x/repo</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const w = konwertujDocx(docx([...TYPOWE.slice(0, 9), pole, ...TYPOWE.slice(9)]));
+    expect(w.markdown).toContain('Public version: github.com/x/repo');
+    expect(w.markdown).not.toMatch(/HYPERLINK|https:/);
+  });
+
   it('ostrzega o tekście w nagłówku strony', () => {
     const w = konwertujDocx(docx(TYPOWE, { 'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Poufne</w:t></w:r></w:p></w:hdr>' }));
     expect(w.ostrzezenia.join(' ')).toMatch(/header1/);

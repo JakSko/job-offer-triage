@@ -3,15 +3,17 @@
 // twardych oraz tryb_lokalizacji; kod egzekwuje sufit (2 zera: dopasowanie_krok2 co najwyżej "slabe",
 // rekomendacja co najwyżej "obserwuj"; 3+ zer: "brak" i "pomin"), eliminator "onsite poza Poznaniem"
 // => "pomin" i od Z13-v3.2 regułę zaawansowanego Pythona (wymaga_zaawansowanego_pythona = true => "brak"
-// i "pomin", dopasowanie modelu zapisane w regula_kodu). Kod nigdy nie podnosi oceny. Ślad audytowy:
+// i "pomin", dopasowanie modelu zapisane w regula_kodu), a od Z13-v3.4 regułę innego języka obcego
+// (wymaga_innego_jezyka = true => "pomin", dopasowanie bez zmian). Kod nigdy nie podnosi oceny. Ślad audytowy:
 // rekomendacja_ai (surowa odpowiedź modelu), regula_kodu (co zmieniła reguła), wersja_promptu, zuzycie_tokenow.
 import type { Rekord } from './classify.js';
 
 /**
  * Wersja metodyki i profili w prompcie (prompt.ts). v3.1 (05.10.2026): profil 9 zsynchronizowany z plikiem 01.
  * v3.2 (06.10.2026): reguła zaawansowanego Pythona (decyzja produktowa).
+ * v3.4 (01.12.2026): wymagany inny język, biegle albo od B2 => "pomin" (decyzja produktowa).
  */
-export const WERSJA_METODYKI = 'Z13-v3.2-przyklad';
+export const WERSJA_METODYKI = 'Z13-v3.4-przyklad';
 
 /** Wartość kolumny wersja_promptu: wersja metodyki + data pliku master CV, na którym powstała ocena. */
 export function wersjaPromptu(dataCv: string): string {
@@ -67,6 +69,13 @@ export function zastosujReguly(f: Rekord): void {
     krok2 = 'brak';
     rek = 'pomin';
     zmiany.push('zaawansowany Python (dopasowanie modelu: ' + (String(f.dopasowanie_krok2 || '') || '?') + ')');
+  }
+
+  // Z13-v3.4: język inny niż polski i angielski, biegle albo od B2, w wymaganiach twardych => "pomin".
+  // Dopasowanie bez zmian. Ślad w regula_kodu zostaje zawsze, także gdy model sam dał "pomin".
+  if (f.wymaga_innego_jezyka === true || f.wymaga_innego_jezyka === 'true') {
+    rek = 'pomin';
+    zmiany.push('wymagany inny jezyk');
   }
 
   if (f.tryb_lokalizacji === 'onsite poza Poznaniem' && rek !== 'pomin') {

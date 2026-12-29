@@ -1,6 +1,6 @@
-// Filtr słów kluczowych w tytule (Etap 2, W-06). Logika 1:1 z config/etap2_filtr_*.js.
+// Filtr tytułu (Etap 2, W-06): profile i szum jak we wzorcu n8n, dodatkowe dopuszczenia od 23.11.2026.
 import type { Oferta, OfertaPoFiltrze } from '../types.js';
-import { NOISE_PATTERNS, PROFILES } from './profiles.js';
+import { NOISE_PATTERNS, PROFILES, TITLE_ADMISSIONS } from './profiles.js';
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -36,7 +36,13 @@ export interface WynikFiltra {
   passesFilter: boolean;
 }
 
-export function filtrujTytul(tytul: string): WynikFiltra {
+function normalizujTytul(tytul: string): string {
+  return stripDiacritics(tytul)
+    .replace(/\((?:[kmfwxd]\s*\/\s*){1,2}[kmfwxd]\)/gi, ' ')
+    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+export function filtrujTytul(tytul: string, firma: string | null = null): WynikFiltra {
   const title = String(tytul || '');
 
   let noiseReason: string | null = null;
@@ -55,12 +61,22 @@ export function filtrujTytul(tytul: string): WynikFiltra {
         if (stemMatches(title, stem)) { hit = true; break; }
       }
     }
+    if (!hit) {
+      // Wzorce: tytuł małymi literami, bez polskich znaków (np. /\bit manager\b/).
+      for (const re of (p.patterns || [])) {
+        if (re.test(stripDiacritics(title))) { hit = true; break; }
+      }
+    }
     if (hit) matchedProfiles.push(p.id + '. ' + p.name);
   }
 
-  return { matchedProfiles, noiseReason, passesFilter: !noiseReason && matchedProfiles.length > 0 };
+  const tytulNorm = normalizujTytul(title);
+  const firmaNorm = stripDiacritics(firma ?? '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const titleAdmission = TITLE_ADMISSIONS.some(r => r.title.test(tytulNorm)
+    && (!r.company || r.company.test(firmaNorm)));
+  return { matchedProfiles, noiseReason, passesFilter: !noiseReason && (matchedProfiles.length > 0 || titleAdmission) };
 }
 
 export function filtruj(oferty: Oferta[]): OfertaPoFiltrze[] {
-  return oferty.map(o => ({ ...o, ...filtrujTytul(o.title) }));
+  return oferty.map(o => ({ ...o, ...filtrujTytul(o.title, o.company) }));
 }

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { czyZalegla, wybierzZalegle } from '../../src/eval/queue.js';
 import { KOLUMNY_PRZEBIEGI, ocenBlokade } from '../../src/runlog.js';
-import { literaKolumny, type Tabela, type Wiersz } from '../../src/sheets/client.js';
+import { Arkusz, literaKolumny, type Tabela, type Wiersz } from '../../src/sheets/client.js';
 import { czasWarszawa, isoWarszawa, parsujDate } from '../../src/sheets/dates.js';
 import { parsujMaile } from '../../src/pipeline.js';
 import { KOLUMNY_WYNIKU, oznaczNowe, wierszNowejOferty, zmianyWynikow } from '../../src/sheets/oferty.js';
@@ -92,15 +92,15 @@ describe('kolejka zaległych (W-24)', () => {
     expect(czyZalegla(w(9, { data_wykrycia: '' }), 7, teraz)).toBe(false);
   });
 
-  it('najstarsze pierwsze, profile liczone z tytułu', () => {
+  it('najstarsze pierwsze, profile zachowane z arkusza bez ponownego filtrowania', () => {
     const z = wybierzZalegle([
       w(10, { data_wykrycia: '2026-10-01T12:00:00.000+02:00' }),
-      w(11, { data_wykrycia: '2026-09-30T12:00:00.000+02:00', tytul: 'Chief of Staff' }),
+      w(11, { data_wykrycia: '2026-09-30T12:00:00.000+02:00', tytul: 'Operations Excellence Manager', dopasowane_profile: '1. Operations Excellence Manager' }),
       w(12, { rekomendacja: 'aplikuj' }),
     ], 7, teraz);
     expect(z.map(x => x.dedupKey)).toEqual(['pracuj.pl:11', 'pracuj.pl:10']);
-    expect(z[0].matchedProfiles).toEqual(['3. Chief of Staff']);
-    expect(z[0]).toMatchObject({ source: 'pracuj.pl', title: 'Chief of Staff', company: 'F', url: 'u', offerId: '11', passesFilter: true });
+    expect(z[0].matchedProfiles).toEqual(['1. Operations Excellence Manager']);
+    expect(z[0]).toMatchObject({ source: 'pracuj.pl', title: 'Operations Excellence Manager', company: 'F', url: 'u', offerId: '11', passesFilter: true });
   });
 });
 
@@ -116,5 +116,62 @@ describe('blokada (W-28)', () => {
       { status: 'w toku', start: isoWarszawa(new Date(teraz - 50 * 60_000)) },
       { status: 'w toku', start: '' },
     ]), teraz)).toEqual({ blokuje: false, przerwane: [2, 3] });
+  });
+});
+
+describe('dopisywanie wierszy', () => {
+  // atrapa Google: zapamiętuje żądania; metadane: zakładka "Oferty" (sheetId 7) z podaną liczbą wierszy siatki
+  const arkuszZAtrapa = (rowCount = 1000) => {
+    const zadania: { metoda: string; sciezka: string; tresc: any }[] = [];
+    const a = new Arkusz('arkusz-testowy', { GOOGLE_SA_JSON_BASE64: Buffer.from('{}').toString('base64') });
+    (a as any).zadanie = async (metoda: string, sciezka: string, tresc?: unknown) => {
+      zadania.push({ metoda, sciezka: decodeURIComponent(sciezka), tresc });
+      if (metoda === 'GET') return { sheets: [
+        { properties: { sheetId: 0, title: 'Firmy', gridProperties: { rowCount: 50 } } },
+        { properties: { sheetId: 7, title: 'Oferty', gridProperties: { rowCount } } },
+      ] };
+      return {};
+    };
+    return { a, zadania };
+  };
+  const tabela = (wiersze: Record<string, string>[]): Tabela => ({ zakladka: 'Oferty', naglowki: ['klucz_oferty', 'tytul', '', 'notatki'],
+    kolumny: new Map([['klucz_oferty', 0], ['tytul', 1], ['notatki', 3]]), wiersze: wiersze.map((w, i) => ({ ...w, _nr: i + 2 }) as Wiersz) });
+
+  it('wstawia wiersze tuż pod ostatnim zapełnionym, jednym żądaniem, bez values:append', async () => {
+    const { a, zadania } = arkuszZAtrapa();
+    // pusty wiersz w środku (zgłoszenie 12.10) i notatka w ostatnim wierszu za pustą kolumną (zgłoszenie 07.12)
+    const t = tabela([{ klucz_oferty: 'a:1', tytul: 'A' }, { klucz_oferty: '', tytul: '' }, { klucz_oferty: 'a:3', tytul: 'C' },
+      { klucz_oferty: 'a:4', tytul: 'D' }, { klucz_oferty: 'a:5', tytul: 'E', notatki: 'notatka' }]);
+    const numery = await a.dopisz(t, [{ klucz_oferty: 'a:6', tytul: 'F' }, { klucz_oferty: 'a:7', tytul: '=1+1', notatki: 5 } as any]);
+    expect(numery).toEqual([7, 8]);
+    expect(zadania.map(z => `${z.metoda} ${z.sciezka}`)).toEqual(['GET ?fields=sheets.properties(sheetId,title,gridProperties.rowCount)', 'POST :batchUpdate']);
+    const [wstaw, wpisz] = zadania[1].tresc.requests;
+    // wiersze 1-6 zajęte (nagłówek + 5), nowe to wiersze 7-8 = indeksy 6-7
+    expect(wstaw).toEqual({ insertDimension: { range: { sheetId: 7, dimension: 'ROWS', startIndex: 6, endIndex: 8 }, inheritFromBefore: false } });
+    expect(wpisz.updateCells.start).toEqual({ sheetId: 7, rowIndex: 6, columnIndex: 0 });
+    expect(wpisz.updateCells.fields).toBe('userEnteredValue');
+    expect(wpisz.updateCells.rows).toEqual([
+      { values: [{ userEnteredValue: { stringValue: 'a:6' } }, { userEnteredValue: { stringValue: 'F' } }, {}, {}] },
+      // RAW: tekst zaczynający się od "=" zostaje tekstem, liczba liczbą
+      { values: [{ userEnteredValue: { stringValue: 'a:7' } }, { userEnteredValue: { stringValue: '=1+1' } }, {}, { userEnteredValue: { numberValue: 5 } }] },
+    ]);
+    expect(t.wiersze).toHaveLength(5); // tabela bez zmian
+  });
+
+  it('pusta tabela (sam nagłówek): pod nagłówkiem; brak wolnych wierszy siatki: format z wiersza powyżej', async () => {
+    const { a, zadania } = arkuszZAtrapa();
+    expect(await a.dopisz(tabela([]), [{ klucz_oferty: 'a:1' }])).toEqual([2]);
+    expect(zadania[1].tresc.requests[0].insertDimension.range).toMatchObject({ startIndex: 1, endIndex: 2 });
+
+    const pelna = arkuszZAtrapa(3);
+    await pelna.a.dopisz(tabela([{ klucz_oferty: 'a:1' }, { klucz_oferty: 'a:2' }]), [{ klucz_oferty: 'a:3' }]);
+    expect(pelna.zadania[1].tresc.requests[0].insertDimension).toMatchObject({ range: { startIndex: 3, endIndex: 4 }, inheritFromBefore: true });
+  });
+
+  it('nieznana kolumna albo brak zakładki: błąd bez zapisu', async () => {
+    const { a, zadania } = arkuszZAtrapa();
+    await expect(a.dopisz(tabela([]), [{ nie_ma: 'x' }])).rejects.toThrow('brak kolumny "nie_ma"');
+    await expect(a.dopisz({ ...tabela([]), zakladka: 'Inna' }, [{ klucz_oferty: 'x' }])).rejects.toThrow('brak zakladki "Inna"');
+    expect(zadania.filter(z => z.metoda === 'POST')).toHaveLength(0);
   });
 });

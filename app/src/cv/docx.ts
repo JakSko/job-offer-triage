@@ -1,5 +1,5 @@
 // Konwersja CV z pliku master (.docx) na tekst Markdown wstawiany do promptu oceny.
-// Zasady (decyzja produktowa): bez danych kontaktowych i bez sekcji z zainteresowaniami,
+// Zasady (decyzja produktowa 03.10.2026): bez danych kontaktowych i bez sekcji z zainteresowaniami,
 // z sekcją języków. Konwersja pilnuje kompletności: każdy znak tekstu z dokumentu trafia do wyniku
 // albo na jawną listę usuniętych linii; konstrukcje, których nie umiemy poprawnie odczytać
 // (pola tekstowe, śledzenie zmian), przerywają konwersję zamiast po cichu zgubić treść.
@@ -40,6 +40,8 @@ function akapity(xml: string): Akapit[] {
   return (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []).map(p => ({
     lista: /<w:numPr>/.test(p),
     tekst: dekoduj(p
+      // kod pola (np. HYPERLINK "https://...") nie jest tekstem dokumentu; widoczny wynik pola jest w <w:t>
+      .replace(/<w:instrText(?: [^>]*)?>[\s\S]*?<\/w:instrText>/g, '')
       .replace(/<w:tab\/>/g, '\t')
       .replace(/<w:br[^>]*\/>/g, '\n')
       .replace(/<w:t(?: [^>]*)?>([\s\S]*?)<\/w:t>|<[^>]+>/g, (_, t) => t ?? '')),
