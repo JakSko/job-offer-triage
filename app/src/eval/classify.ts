@@ -1,6 +1,7 @@
 // "Etap4: policz i sklasyfikuj" (config/etap4_policz_i_sklasyfikuj.js, W-10): kopia oceny z 30 dni,
 // oferta do oceny AI albo ponad limit przebiegu. Wiersze "NIEOCENIONE (...)" nie są kopiowane.
 import { parsujDate } from '../sheets/dates.js';
+import { ocenaBezTresci } from './jakosc_oceny.js';
 
 export function normalizeFirma(s: unknown): string {
   return String(s || '')
@@ -36,6 +37,7 @@ export function sklasyfikuj(oferty: Rekord[], historia: Rekord[], limit: number,
 
     const powtorzona = historia.find(h => {
       if (!h.rekomendacja || /^NIEOCENIONE/i.test(String(h.rekomendacja))) return false;
+      if (ocenaBezTresci(h)) return false;
       if (normalizeFirma(h.firma) !== firmaN) return false;
       if (normalizeTytul(h.tytul) !== tytulN) return false;
       const data = h.data_wykrycia ? parsujDate(h.data_wykrycia) : null;

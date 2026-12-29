@@ -10,7 +10,8 @@ const LIMIT_CZASU_MS = 180_000;
 const MAKS_PONOWIEN = 2;
 
 /** `instrukcja` = pełny prompt systemowy z prompt.ts/zlozPrompt (metodyka + profile + aktualne CV). */
-export function zbudujZapytanie(it: Rekord, model: string, instrukcja: string): Rekord {
+export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export function zbudujZapytanie(it: Rekord, model: string, instrukcja: string, reasoningEffort?: ReasoningEffort): Rekord {
   const firmaInfo = it.firma_znana
     ? ('ZNANA - kraj_siedziby: ' + it.kraj_siedziby + ' (' + it.pewnosc_kraj_siedziby + '), typ_firmy: ' + it.typ_firmy + ' (' + it.pewnosc_typ_firmy + '), wielkosc_firmy: ' + it.wielkosc_firmy + ' (' + it.pewnosc_wielkosc_firmy + ') - NIE zgaduj tych pol ponownie, ustaw firma_dane_juz_znane=true i zostaw je puste w odpowiedzi')
     : 'NOWA - ustal wszystkie 4 kategorie informacyjne samodzielnie, ustaw firma_dane_juz_znane=false';
@@ -26,6 +27,7 @@ export function zbudujZapytanie(it: Rekord, model: string, instrukcja: string): 
 
   const openai_request = {
     model,
+    ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
     instructions: instrukcja,
     input: userMessage,
     max_output_tokens: 25000,

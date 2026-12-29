@@ -71,7 +71,7 @@ const MAIL_LINKEDIN: Mail = { id: 'eml-2', from: 'LinkedIn Job Alerts <jobalerts
 const MAIL_INNY: Mail = { id: 'eml-3', from: 'Newsletter <news@example.com>', subject: 'Promocja', receivedAt: '2026-10-05T05:00:00.000Z', html: '<p>x</p>' };
 
 const TRESC_STRONY = 'Title: Oferta pracy Operations Excellence Manager, Przyklad Logistyka\n\nMarkdown Content:\n'
-  + 'Prowadzenie programu doskonalenia procesow w 3 magazynach. Praca hybrydowa w Poznaniu. '.repeat(10);
+  + 'Opis stanowiska. ' + 'Prowadzenie programu doskonalenia procesow w 3 magazynach. Praca hybrydowa w Poznaniu. '.repeat(10);
 
 let zadania: string[] = [];
 beforeEach(() => {
@@ -112,7 +112,7 @@ describe('przebieg', () => {
     expect(stan.tabele.Oferty.wiersze.map(w => w.klucz_oferty)).toEqual(['pracuj.pl:1001', 'pracuj.pl:1002', 'linkedin:4400000001']);
     expect(zadania).toEqual(['https://r.jina.ai/https://www.pracuj.pl/praca/x,oferta,1001']);
     expect(openai.wywolania).toBe(1);
-    expect(wiersz('pracuj.pl:1001')).toMatchObject({ rekomendacja: 'aplikuj', tryb_pracy: 'hybrydowo', wersja_promptu: 'Z13-v3.2-przyklad / CV 2026-10-01' });
+    expect(wiersz('pracuj.pl:1001')).toMatchObject({ rekomendacja: 'aplikuj', tryb_pracy: 'hybrydowo', wersja_promptu: 'Z13-v3.4-przyklad / CV 2026-10-01' });
     expect(wiersz('pracuj.pl:1002').przeszlo_filtr_slow_kluczowych).toBe('nie');
     expect(wiersz('pracuj.pl:1002').rekomendacja ?? '').toBe(''); // odrzucona filtrem: bez oceny
     expect(wiersz('linkedin:4400000001').rekomendacja).toBe('NIEOCENIONE (BRAK PELNEJ TRESCI - LINKEDIN)');
@@ -137,6 +137,27 @@ describe('przebieg', () => {
     await przebieg();
     expect(wiersz('pracuj.pl:1001')).toMatchObject({ rekomendacja: 'pomin', rekomendacja_ai: 'aplikuj', dopasowanie_krok2: 'brak',
       regula_kodu: 'zaawansowany Python (dopasowanie modelu: mocne)' });
+  });
+
+  it('firma wykluczona: wiersz w arkuszu, ale bez pobierania i bez AI', async () => {
+    const mail = { ...MAIL_PRACUJ, html: pracujOferta(1003, 'Operations Excellence Manager', 'Example Tobacco', 'Poznań') };
+    await wykonajPrzebieg({ konfiguracja: konfiguracja(), maile: [mail], dryRun: false, limitAi: 30, log: () => {} });
+    expect(wiersz('pracuj.pl:1003')).toMatchObject({ przeszlo_filtr_slow_kluczowych: 'nie', rekomendacja: 'NIEOCENIONE (WYKLUCZONA FIRMA)' });
+    expect(zadania).toEqual([]);
+    expect(openai.wywolania).toBe(0);
+  });
+
+  it.each([[401, 'awaria'], [429, 'ok']])('HTTP %i z czytnika: bez AI, oferta czeka, status przebiegu %s; potem ocena w kolejnym przebiegu', async (status, oczekiwany) => {
+    const ok = globalThis.fetch;
+    vi.stubGlobal('fetch', async () => new Response('{"code":' + status + '}', { status }));
+    expect((await przebieg()).status).toBe(oczekiwany);
+    expect(openai.wywolania).toBe(0);
+    expect(wiersz('pracuj.pl:1001').rekomendacja).toBe('NIEOCENIONE (PRACUJ - CZEKA NA POBRANIE)');
+    expect(stan.tabele.Przebiegi.wiersze[0]).toMatchObject({ status: oczekiwany, zalegle_czekajace: '1' });
+    vi.stubGlobal('fetch', ok);
+    wiersz('pracuj.pl:1001').sygnaly_do_sprawdzenia = ''; // termin z Retry-After minął
+    await przebieg();
+    expect(wiersz('pracuj.pl:1001').rekomendacja).toBe('aplikuj');
   });
 
   it('na sucho: nic nie zapisane, bez pobierania stron i bez AI (chyba że --z-ai)', async () => {

@@ -13,3 +13,8 @@ app/logs/
 
 # Real CV master file (only the sample markdown CV is versioned)
 app/dane/*.docx
+
+# Personal data: saved alert e-mails, sheet exports, local audit output
+*.eml
+*.csv
+.audit/

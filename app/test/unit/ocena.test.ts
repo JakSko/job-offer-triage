@@ -40,7 +40,7 @@ describe('prompt i schemat', () => {
 });
 
 const TRESC = 'Opis stanowiska. '.repeat(40);
-const jina = (cialo: string) => `Title: Oferta pracy\n\nURL Source: https://www.pracuj.pl/x\n\nMarkdown Content:\n${cialo}`;
+const jina = (cialo: string) => `Title: Oferta pracy\n\nURL Source: https://www.pracuj.pl/praca/x,oferta,1\n\nMarkdown Content:\n${cialo}`;
 const OFERTA = { dedupKey: 'pracuj.pl:1', source: 'pracuj.pl', title: 'Head of AI Adoption', company: 'Nowa Sp. z o.o.',
   location: 'Poznań', url: 'https://www.pracuj.pl/praca/x,oferta,1', matchedProfiles: ['3. AI Adoption Program Manager'],
   etap4_klasa: 'do_oceny', firma_znormalizowana: 'nowa', tytul_znormalizowany: 'head of ai adoption' };
@@ -53,13 +53,13 @@ describe('opis oferty z treści strony (czytnik Jina) i ekstrakcja kodem', () =>
     expect(o.opis_oferty).not.toMatch(/!\[|https:\/\/x\//);
   });
 
-  it('zdalnie / stacjonarnie, widełki w EUR, klauzula RODO obcięta, limit 15 000 znaków', () => {
+  it('zdalnie / stacjonarnie, widełki w EUR, klauzula RODO obcięta, opis ponad 15 000 znaków bez oceny', () => {
     expect(zbudujOpis(OFERTA, jina(`${TRESC}\nFully remote. Salary 5000 – 7000 EUR.`))).toMatchObject({ tryb_pracy: 'zdalnie', widelki_placowe: '5000-7000 EUR' });
     expect(zbudujOpis(OFERTA, jina(`${TRESC}\nPraca stacjonarna w biurze.`))).toMatchObject({ tryb_pracy: 'stacjonarnie', widelki_placowe: '' });
     const rodo = zbudujOpis(OFERTA, jina(`${TRESC.repeat(3)}\nInformujemy, że administratorem danych jest X. Praca zdalna tylko w klauzuli.`));
     expect(rodo.opis_oferty).not.toContain('administratorem danych');
     expect(rodo.tryb_pracy).toBe('');
-    expect(zbudujOpis(OFERTA, jina('Długi opis oferty. '.repeat(1200))).opis_oferty).toHaveLength(15000);
+    expect(zbudujOpis(OFERTA, jina('Opis stanowiska. '.repeat(1200)))).toMatchObject({ etap4_klasa: 'brak_tresci', powod_braku_tresci: 'niepelna_tresc', opis_oferty: '' });
   });
 
   it('brak treści: blokada, błąd pobrania, pusta strona i przekierowanie na listę ofert (oferta wygasła)', () => {
@@ -181,6 +181,19 @@ describe('reguła zaawansowanego Pythona: model tylko oznacza, decyzję podejmuj
   it('true + 3 zera: obie reguły w śladzie audytowym', () => {
     expect(sparsuj({ [POLE_PYTHONA]: true, niespelnione_wymagania_twarde: 'A; B; C', liczba_zer_twardych: 3, dopasowanie_krok2: 'czesciowe' }))
       .toMatchObject({ dopasowanie_krok2: 'brak', rekomendacja: 'pomin', regula_kodu: 'sufit: 3+ zer twardych; zaawansowany Python (dopasowanie modelu: czesciowe)' });
+  });
+});
+
+describe('reguła innego języka obcego', () => {
+  const sparsuj = (pola: Record<string, unknown>) => sparsujOdpowiedz(ZAPYTANIE, odpowiedz(ocena(pola)));
+
+  it('true: pomin, dopasowanie bez zmian, ślad także gdy model sam dał pomin', () => {
+    expect(sparsuj({ wymaga_innego_jezyka: true })).toMatchObject({ rekomendacja: 'pomin', rekomendacja_ai: 'aplikuj', dopasowanie_krok2: 'mocne', regula_kodu: 'wymagany inny jezyk' });
+    expect(sparsuj({ wymaga_innego_jezyka: 'true', rekomendacja: 'pomin' })).toMatchObject({ rekomendacja: 'pomin', regula_kodu: 'wymagany inny jezyk' });
+  });
+
+  it('false albo brak pola: zwykłe zasady', () => {
+    expect(sparsuj({ wymaga_innego_jezyka: false })).toMatchObject({ rekomendacja: 'aplikuj', regula_kodu: '' });
   });
 });
 

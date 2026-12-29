@@ -65,7 +65,7 @@ async function sprawdz(k: Konfiguracja): Promise<number> {
     const master = k.CV_MASTER_FILE ?? DOMYSLNY_MASTER;
     const nieaktualne = ostrzezenieONieaktualnymCv(master, cv);
     if (nieaktualne) throw new Error(nieaktualne);
-    const zgodnosc = fs.existsSync(master) ? 'zgodna z plikiem master' : 'pliku master tu nie ma (np. Railway), zgodnosci nie sprawdzano';
+    const zgodnosc = fs.existsSync(master) ? 'zgodna z plikiem master' : 'pliku master tu nie ma (np. GCP), zgodnosci nie sprawdzano';
     return `wersja z ${cv.masterZmieniony}, ${cv.tresc.length} znakow, ${zgodnosc}`;
   });
   await krok('OpenAI', async () => {
@@ -102,7 +102,7 @@ function odswiez(master: string, podglad: boolean): number {
     console.log('PODGLAD: niczego nie zapisano.');
   } else {
     console.log(`Zapisano: ${PLIK_CV}`);
-    console.log(`Nowe oceny beda oznaczone w arkuszu wersja CV ${w.masterZmieniony}. Zrob commit pliku, zeby Railway uzywal tej samej wersji.`);
+    console.log(`Nowe oceny beda oznaczone w arkuszu wersja CV ${w.masterZmieniony}. Zrob commit pliku, a na serwerze wydaj nowy obraz, zeby uzywal tej samej wersji.`);
   }
   return 0;
 }
@@ -171,7 +171,7 @@ async function main(): Promise<number> {
       console.log(push.tresc);
     }
   }
-  return 0;
+  return wynik.status === 'awaria' ? 1 : 0;
 }
 
 main().then(

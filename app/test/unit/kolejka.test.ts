@@ -25,14 +25,14 @@ describe('kolejka zaległych', () => {
     expect(czyZalegla(wiersz({ data_wykrycia: '2026-09-20T10:00:00.000+02:00' }), 7, TERAZ)).toBe(false);
   });
 
-  it('najstarsze pierwsze; profile liczone ponownie z tytułu', () => {
+  it('najstarsze pierwsze; profile zachowane z arkusza', () => {
     const z = wybierzZalegle([
       wiersz({ klucz_oferty: 'pracuj.pl:2', data_wykrycia: '2026-10-05T12:00:00.000+02:00' }, 3),
-      wiersz({ klucz_oferty: 'pracuj.pl:1', data_wykrycia: '2026-10-04T12:00:00.000+02:00' }, 2),
+      wiersz({ klucz_oferty: 'pracuj.pl:1', data_wykrycia: '2026-10-04T12:00:00.000+02:00', dopasowane_profile: '1. Zapisany profil, 2. Drugi' }, 2),
     ], 7, TERAZ);
     expect(z.map(x => x.dedupKey)).toEqual(['pracuj.pl:1', 'pracuj.pl:2']);
     expect(z[0]).toMatchObject({ source: 'pracuj.pl', offerId: '1', passesFilter: true });
-    expect(z[0].matchedProfiles.length).toBeGreaterThan(0);
+    expect(z[0].matchedProfiles).toEqual(['1. Zapisany profil', '2. Drugi']);
   });
 
   it('statusy NIEOCENIONE nie są kopiowane jako ocena powtórzonej oferty (W-10)', () => {

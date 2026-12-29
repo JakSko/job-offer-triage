@@ -1,25 +1,27 @@
 // Przebieg aplikacji (docs/migracja/03_architektura_i_konfiguracja.md, "Przepływ przebiegu").
-// Stan F3: maile z plików .eml, arkusz (dedup, zapis nowych ofert, zapis wyników), LinkedIn bez AI,
+// Maile (IMAP albo pliki .eml), arkusz (dedup, zapis nowych ofert, zapis wyników), LinkedIn bez AI,
 // klasyfikacja Pracuj.pl (kopia / limit / do oceny), kolejka zaległych, ocena AI (Jina + OpenAI + reguły
-// kodu, cache firm), "Przebiegi" i blokada. Pushe z ocenami i problemami (F4) oraz IMAP (F5) dochodzą
-// w kolejnych fazach.
+// kodu, cache firm), "Przebiegi" i blokada, pushe z kolejką niewysłanych.
 import type { Konfiguracja } from './config.js';
 import { DOMYSLNY_MASTER, ostrzezenieONieaktualnymCv, wczytajCv } from './cv/cv.js';
 import { kopiaZPrzebiegu, sklasyfikujZPowtorkami, type Rekord } from './eval/classify.js';
 import { KOLUMNY_FIRMY, wierszeNowychFirm, ZAKLADKA_FIRMY } from './eval/companies.js';
 import { ocenOferty } from './eval/evaluate.js';
-import { pobierzBezposrednio, pobierzPrzezJina } from './eval/fetch.js';
+import { wpisWykluczonejFirmy } from './eval/excluded_companies.js';
+import { PobieraniePracuj, naCzekaPracuj, czasPonowienia, REKOMENDACJA_CZEKA_PRACUJ } from './eval/pracuj_pobranie.js';
 import { wywolajOpenAI } from './eval/openai.js';
 import { zlozPrompt } from './eval/prompt.js';
 import { wersjaPromptu } from './eval/rules.js';
 import { wpisLinkedinBezAi } from './eval/linkedin.js';
 import { czyZalegla, wybierzZalegle } from './eval/queue.js';
 import { filtruj } from './filter/keywords.js';
+import { WERSJA_FILTRA } from './filter/profiles.js';
 import { oznaczPrzeczytane, pobierzAlerty } from './mail/imap.js';
 import { zrodloMaila } from './mail/route.js';
 import { zbudujPusheOcen } from './notify/digest.js';
 import { czyWyslacHeartbeat, TYTUL_HEARTBEAT, zbudujHeartbeat } from './notify/heartbeat.js';
-import { dopasujDoPowiadomienia, wyslijPush, wyslijPushAwarii } from './notify/ntfy.js';
+import { dopasujDoPowiadomienia, wyslijPushAwarii } from './notify/ntfy.js';
+import { wyslijPusheZKolejka, type WynikWysylki } from './notify/zalegle.js';
 import { TYTUL_PROBLEMY_LINKEDIN, TYTUL_PROBLEMY_PRACUJ, zbudujPushProblemowLinkedin, zbudujPushProblemowPracuj } from './notify/problems.js';
 import { rozpocznijPrzebieg, zakonczPrzebieg, ZAKLADKA_PRZEBIEGI, type Liczniki, type Przebieg } from './runlog.js';
 import { Arkusz } from './sheets/client.js';
@@ -39,7 +41,7 @@ export interface WynikParsowania {
   maileWgZrodla: Record<Zrodlo, number>;
 }
 
-export function parsujMaile(maile: Mail[]): WynikParsowania {
+export function parsujMaile(maile: Mail[], kluczeIstniejace?: Iterable<string>): WynikParsowania {
   const oferty: Oferta[] = [];
   const pominieteMaile: PominietyMail[] = [];
   const ignorowaneMaile: Mail[] = [];
@@ -59,7 +61,9 @@ export function parsujMaile(maile: Mail[]): WynikParsowania {
     oferty.push(...wynik.oferty.map(x => ({ ...x, dataMaila: mail.receivedAt })));
   }
 
-  return { oferty: filtruj(oferty), pominieteMaile, ignorowaneMaile, maileWgZrodla };
+  // W zwykłym przebiegu znane oferty odpadają przed uruchomieniem reguł filtra.
+  const doFiltra = kluczeIstniejace === undefined ? oferty : oznaczNowe(oferty, kluczeIstniejace);
+  return { oferty: filtruj(doFiltra), pominieteMaile, ignorowaneMaile, maileWgZrodla };
 }
 
 export interface OpcjePrzebiegu {
@@ -72,6 +76,8 @@ export interface OpcjePrzebiegu {
   limitAi: number;
   /** Wyślij podsumowanie dnia niezależnie od godziny (test W-31). */
   wymusHeartbeat?: boolean;
+  /** Czekanie przy wysyłce pushy (odstęp, ponowienie po 429); testy podają atrapę. Brak = prawdziwy zegar. */
+  czekajPush?: (ms: number) => Promise<void>;
   log: (linia: string) => void;
 }
 
@@ -80,10 +86,13 @@ export interface Push {
   tytul: string;
   tresc: string;
   wyslany?: boolean;
+  /** Czy było żądanie do ntfy (false = hamulec ntfy, push od razu do kolejki zaległych). */
+  proba?: boolean;
+  blad?: string;
 }
 
 export interface PodsumowaniePrzebiegu {
-  status: 'ok' | 'pominiety-blokada';
+  status: 'ok' | 'awaria' | 'pominiety-blokada';
   liczniki: Liczniki;
   pominieteMaile: PominietyMail[];
   noweOferty: OfertaPoFiltrze[];
@@ -132,11 +141,11 @@ export async function wykonajPrzebieg(o: OpcjePrzebiegu): Promise<PodsumowaniePr
       if (pobrane.wszystkich > maile.length) log(`W skrzynce zostaje ${pobrane.wszystkich - maile.length} alertow na kolejne przebiegi.`);
       etap = 'parsowanie maili';
     }
-    const parsowanie = parsujMaile(maile);
+    const parsowanie = parsujMaile(maile, tabela.wiersze.map(w => w.klucz_oferty));
     liczniki.maile_pracuj = parsowanie.maileWgZrodla['pracuj.pl'];
     liczniki.maile_linkedin = parsowanie.maileWgZrodla.linkedin;
     liczniki.maile_pominiete = parsowanie.pominieteMaile.length;
-    log(`Maile: Pracuj.pl ${liczniki.maile_pracuj}, LinkedIn ${liczniki.maile_linkedin}, inne ${parsowanie.ignorowaneMaile.length}, niespojne ${liczniki.maile_pominiete}. Oferty w mailach: ${parsowanie.oferty.length}.`);
+    log(`Maile: Pracuj.pl ${liczniki.maile_pracuj}, LinkedIn ${liczniki.maile_linkedin}, inne ${parsowanie.ignorowaneMaile.length}, niespojne ${liczniki.maile_pominiete}. Nowe oferty w mailach po dedup: ${parsowanie.oferty.length}.`);
     for (const m of parsowanie.pominieteMaile) log(`NIESPOJNY MAIL [${m.source}] "${m.subject}" (${m.receivedAt}): ${JSON.stringify(m.liczniki)}`);
 
     etap = 'dedup i zapis nowych ofert';
@@ -145,6 +154,12 @@ export async function wykonajPrzebieg(o: OpcjePrzebiegu): Promise<PodsumowaniePr
     liczniki.oferty_nowe_linkedin = nowe.filter(x => x.source === 'linkedin').length;
     liczniki.przeszly_filtr = nowe.filter(x => x.passesFilter).length;
     log(`Nowe oferty: ${nowe.length} (Pracuj.pl ${liczniki.oferty_nowe_pracuj}, LinkedIn ${liczniki.oferty_nowe_linkedin}), przeszly filtr: ${liczniki.przeszly_filtr}.`);
+
+    // Firmy wykluczone: tylko nowe rekordy; zapis "nie" chroni przed pobraniem także po przerwanym przebiegu.
+    const wykluczone = nowe.flatMap(x => wpisWykluczonejFirmy(x) ?? []);
+    const kluczeWykluczone = new Set(wykluczone.map(x => x.dedupKey));
+    for (const x of nowe) if (kluczeWykluczone.has(x.dedupKey)) x.passesFilter = false;
+    log(`Filtr ${WERSJA_FILTRA}: wykluczone firmy: ${wykluczone.length}.`);
 
     const nrWiersza = new Map(tabela.wiersze.map(w => [w.klucz_oferty.trim(), w._nr] as const));
     if (!dryRun) {
@@ -176,7 +191,9 @@ export async function wykonajPrzebieg(o: OpcjePrzebiegu): Promise<PodsumowaniePr
 
     let ocenione: Rekord[] = [];
     let bezOceny: Rekord[] = doOceny;
-    if (doOceny.length && (!dryRun || o.zAi)) {
+    const zAi = !dryRun || !!o.zAi;
+    let pobieraniePracuj: PobieraniePracuj | null = null;
+    if (doOceny.length && zAi) {
       etap = 'ocena AI';
       if (!k.OPENAI_API_KEY) throw new Error('Brak OPENAI_API_KEY - nie mozna ocenic ofert.');
       const apiKey = k.OPENAI_API_KEY;
@@ -188,15 +205,16 @@ export async function wykonajPrzebieg(o: OpcjePrzebiegu): Promise<PodsumowaniePr
       const brakFirmy = brakujaceKolumny(tabelaFirm, KOLUMNY_FIRMY);
       if (brakFirmy.length) throw new Error(`Zakladka "${ZAKLADKA_FIRMY}": brak kolumn: ${brakFirmy.join(', ')}.`);
 
-      const blokada = /just a moment|attention required|access denied|cf-chl|challenge-platform|target url returned error/i;
-      const pobierzTresc = async (url: string) => {
-        const zJina = await pobierzPrzezJina(url, k.JINA_API_KEY);
-        if (k.FETCH_MODE === 'jina-then-direct' && (zJina === null || blokada.test(zJina.slice(0, 1500)))) return pobierzBezposrednio(url);
-        return zJina;
-      };
+      log(`Ocena AI: model ${k.OPENAI_MODEL}, reasoning ${k.OPENAI_REASONING_EFFORT}.`);
+      const pobieranie = new PobieraniePracuj(k.FETCH_MODE, k.JINA_API_KEY, log);
+      pobieraniePracuj = pobieranie;
+      // termin z Retry-After zapisany w poprzednim przebiegu nadal obowiązuje
+      const ponowPo = Math.max(0, ...tabela.wiersze.filter(w => w.zrodlo === 'pracuj.pl' && w.rekomendacja === REKOMENDACJA_CZEKA_PRACUJ)
+        .map(w => czasPonowienia(w) ?? 0));
+      if (ponowPo > Date.now()) pobieranie.odrocz(new Date(ponowPo).toISOString());
       const ocena = await ocenOferty(doOceny, tabelaFirm.wiersze,
-        { model: k.OPENAI_MODEL, instrukcja: zlozPrompt(cv.tresc), wersja: wersjaPromptu(cv.masterZmieniony), termin: start.getTime() + k.LIMIT_CZASU_MIN * 60_000, log },
-        { pobierzTresc, wywolajModel: zadanie => wywolajOpenAI(zadanie, apiKey) });
+        { model: k.OPENAI_MODEL, reasoningEffort: k.OPENAI_REASONING_EFFORT, instrukcja: zlozPrompt(cv.tresc), wersja: wersjaPromptu(cv.masterZmieniony), termin: start.getTime() + k.LIMIT_CZASU_MIN * 60_000, log },
+        { pobierzTresc: pobieranie.pobierzTresc, zbudujOpis: pobieranie.opis, czyPrzerwac: pobieranie.zatrzymane, wywolajModel: zadanie => wywolajOpenAI(zadanie, apiKey) });
       ocenione = ocena.wyniki;
       bezOceny = ocena.nieZdazyly;
 
@@ -214,13 +232,17 @@ export async function wykonajPrzebieg(o: OpcjePrzebiegu): Promise<PodsumowaniePr
       if (kopia) kopie.push(kopia);
       else bezOceny = [...bezOceny, pw.oferta];
     }
+    // niepobrane (hamulec, limit czasu, wzorzec bez oceny) czekają na kolejny przebieg
+    const zatrzymane = pobieraniePracuj?.zatrzymane() ?? null;
+    const czekaPracuj = zAi ? bezOceny.map(x => naCzekaPracuj(x, zatrzymane ?? 'limit czasu albo wzorzec bez oceny', pobieraniePracuj?.ponowPo())) : [];
+    if (zatrzymane) ostrzezenia.push(zatrzymane);
     liczniki.kopie = kopie.length;
     liczniki.ocenione_ai = ocenione.filter(x => x.etap4_klasa === 'ocenione').length;
     liczniki.brak_tresci = ocenione.filter(x => x.etap4_klasa === 'brak_tresci').length;
     liczniki.bledy_ai = ocenione.filter(x => x.etap4_klasa === 'blad_parsowania').length;
 
     etap = 'zapis wynikow';
-    const wyniki = [...kopie, ...ponadLimit, ...ocenione, ...linkedin] as Wynik[];
+    const wyniki = [...wykluczone, ...kopie, ...ponadLimit, ...ocenione, ...czekaPracuj, ...linkedin] as Wynik[];
     const { zmiany, bezWiersza } = zmianyWynikow(wyniki, nrWiersza);
     if (!dryRun) {
       await arkusz.zmien(tabela, zmiany);
@@ -255,26 +277,34 @@ export async function wykonajPrzebieg(o: OpcjePrzebiegu): Promise<PodsumowaniePr
     if (czyWyslacHeartbeat(wierszePrzebiegow, start, k.HEARTBEAT_GODZINA, o.wymusHeartbeat)) {
       dodaj('heartbeat', TYTUL_HEARTBEAT, zbudujHeartbeat(wierszePrzebiegow, liczniki, start, k.TRYB));
     }
+    let wysylka: WynikWysylki | null = null;
     if (!dryRun) {
-      for (const push of pushe) {
-        if (!k.NTFY_URL) { ostrzezenia.push('Brak NTFY_URL - pushe nie wyslane.'); break; }
-        try {
-          await wyslijPush(k.NTFY_URL, push.tytul, push.tresc);
-          push.wyslany = true;
-        } catch (e) {
-          ostrzezenia.push(e instanceof Error ? e.message : String(e));
-        }
+      if (!k.NTFY_URL) {
+        if (pushe.length) ostrzezenia.push('Brak NTFY_URL - pushe nie wyslane.');
+      } else {
+        // zaległe z kolejki przed bieżącymi, jedno ponowienie po 429, hamulec ntfy, niewysłane do kolejki
+        etap = 'pushe i kolejka zaleglych';
+        wysylka = await wyslijPusheZKolejka(arkusz, k.NTFY_URL, pushe, start, o.czekajPush ? { czekaj: o.czekajPush } : {});
+        etap = 'pushe';
+        // w komunikacie tylko rzeczywiście odrzucone żądania; pominięte przez hamulec zbiorczo
+        for (const p of pushe) if (!p.wyslany && p.proba && p.blad) ostrzezenia.push(p.blad);
+        const pominiete = pushe.filter(p => !p.wyslany && !p.proba).length;
+        if (pominiete) ostrzezenia.push(`ntfy: hamulec - ${pominiete} kolejnych pushy odlozonych bez wysylania`);
+        ostrzezenia.push(...wysylka.ostrzezenia);
+        if (wysylka.czekajace || wysylka.wygasle) ostrzezenia.push(`ntfy: w kolejce zaleglych ${wysylka.czekajace}${wysylka.wygasle ? `, wygaslo ${wysylka.wygasle}` : ''}`);
       }
     }
-    liczniki.pushe = pushe.filter(x => x.wyslany).map(x => x.nazwa).join(', ');
+    liczniki.pushe = [...(wysylka?.wyslaneZalegle ? [`zalegle x${wysylka.wyslaneZalegle}`] : []), ...pushe.filter(x => x.wyslany).map(x => x.nazwa)].join(', ');
     if (pushe.some(x => x.nazwa === 'heartbeat' && x.wyslany)) liczniki.heartbeat_wyslany = 'tak';
-    log(`Pushe: ${pushe.length ? pushe.map(x => x.nazwa + (dryRun ? ' (na sucho)' : x.wyslany ? '' : ' (NIE WYSLANY)')).join(', ') : 'brak'}.`);
+    log(`Pushe: ${wysylka?.wyslaneZalegle ? `zalegle wyslane ${wysylka.wyslaneZalegle}, ` : ''}${pushe.length ? pushe.map(x => x.nazwa + (dryRun ? ' (na sucho)' : x.wyslany ? '' : ' (W KOLEJCE ZALEGLYCH)')).join(', ') : 'brak'}.`);
     for (const o of ostrzezenia) log('UWAGA: ' + o);
 
     etap = 'koniec';
-    if (przebieg) await zakonczPrzebieg(arkusz, przebieg, 'ok', liczniki, ostrzezenia.join(' | '));
+    // odrzucony klucz dostawcy wymaga reakcji: przebieg kończy się statusem awarii
+    const status = zatrzymane?.includes('uwierzytelnienie') ? 'awaria' : 'ok';
+    if (przebieg) await zakonczPrzebieg(arkusz, przebieg, status, liczniki, ostrzezenia.join(' | '));
     log(dryRun ? 'PRZEBIEG NA SUCHO: nic nie zapisano, nic nie wyslano.' : `Zapisano: ${nowe.length} nowych wierszy, ${zmiany.length} wynikow.`);
-    return { status: 'ok', liczniki, pominieteMaile: parsowanie.pominieteMaile, noweOferty: nowe, wyniki, bezOceny, ostrzezenia, pushe };
+    return { status, liczniki, pominieteMaile: parsowanie.pominieteMaile, noweOferty: nowe, wyniki, bezOceny, ostrzezenia, pushe };
   } catch (blad) {
     const komunikat = blad instanceof Error ? blad.message : String(blad);
     if (!dryRun) {
